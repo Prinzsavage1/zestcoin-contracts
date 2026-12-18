@@ -1,0 +1,87 @@
+;; ZestCoin founder lock (v1)
+;;
+;; Holds jettons (the 1,000,000,000 $ZESTC founder allocation) until `unlock_at`.
+;; - Only `owner` can withdraw, and only when now() >= unlock_at.
+;; - owner, start_at and unlock_at are fixed in the initial data: nothing can change them.
+;;   There is no admin, no owner change and no code upgrade, so the locked position itself
+;;   cannot be transferred, sold or pledged during the lock.
+;; - The lock does not need to know its jetton wallet: at withdrawal the owner names it, and
+;;   only the real jetton wallet (whose owner is this contract) will act on the transfer.
+;;
+;; storage$_ owner:MsgAddressInt start_at:uint64 unlock_at:uint64 = Storage;
+
+#include "stdlib.fc";
+
+const int op::withdraw = 0x5a3e000f;           ;; withdraw#5a3e000f query_id:uint64 jetton_wallet:MsgAddressInt amount:Coins destination:MsgAddressInt
+const int op::jetton_transfer = 0xf8a7ea5;
+const int op::transfer_notification = 0x7362d09c;
+const int op::excesses = 0xd53276db;
+
+const int error::not_owner = 401;
+const int error::still_locked = 402;
+const int error::not_enough_ton = 403;
+const int error::wrong_workchain = 333;
+
+const int min_withdraw_value = 50000000;      ;; 0.05 TON to pay for the jetton transfer
+
+(slice, int, int) load_data() inline {
+    slice ds = get_data().begin_parse();
+    return (ds~load_msg_addr(), ds~load_uint(64), ds~load_uint(64));
+}
+
+() recv_internal(int my_balance, int msg_value, cell in_msg_full, slice in_msg_body) impure {
+    slice cs = in_msg_full.begin_parse();
+    int flags = cs~load_uint(4);
+    if (flags & 1) { return (); }               ;; ignore bounced messages
+    slice sender = cs~load_msg_addr();
+
+    if (in_msg_body.slice_bits() < 32) { return (); }   ;; plain TON top-ups (storage fees) are welcome
+    int op = in_msg_body~load_uint(32);
+
+    ;; incoming tokens and returned excess TON: nothing to do, the balance lives in the jetton wallet
+    if ((op == op::transfer_notification) | (op == op::excesses) | (op == 0)) { return (); }
+
+    if (op == op::withdraw) {
+        (slice owner, int start_at, int unlock_at) = load_data();
+        throw_unless(error::not_owner, equal_slices(sender, owner));
+        throw_unless(error::still_locked, now() >= unlock_at);
+        throw_unless(error::not_enough_ton, msg_value >= min_withdraw_value);
+
+        int query_id = in_msg_body~load_uint(64);
+        slice jetton_wallet = in_msg_body~load_msg_addr();
+        int amount = in_msg_body~load_coins();
+        slice destination = in_msg_body~load_msg_addr();
+        (int wc, _) = parse_std_addr(jetton_wallet);
+        throw_unless(error::wrong_workchain, wc == 0);
+
+        ;; The transfer body does not fit next to the message header in one cell (1023 bits),
+        ;; so it goes in a referenced cell (the "1" in the 107-bit header flags = body in ref).
+        cell transfer = begin_cell()
+            .store_uint(op::jetton_transfer, 32)
+            .store_uint(query_id, 64)
+            .store_coins(amount)
+            .store_slice(destination)
+            .store_slice(owner)                  ;; excess TON goes back to the owner
+            .store_uint(0, 1)                    ;; no custom payload
+            .store_coins(1)                      ;; 1 nanoTON: recipient gets a transfer notification
+            .store_uint(0, 1)                    ;; empty forward payload
+        .end_cell();
+        send_raw_message(begin_cell()
+            .store_uint(0x18, 6)
+            .store_slice(jetton_wallet)
+            .store_coins(0)
+            .store_uint(1, 1 + 4 + 4 + 64 + 32 + 1 + 1)
+            .store_ref(transfer)
+        .end_cell(), 64);                        ;; carry the remaining value of the request
+        return ();
+    }
+
+    throw(0xffff);                               ;; anything else is rejected
+}
+
+;; Public data for anyone to verify the lock: (owner, start_at, unlock_at, unlocked?, seconds_left)
+(slice, int, int, int, int) get_lock_data() method_id {
+    (slice owner, int start_at, int unlock_at) = load_data();
+    int left = unlock_at - now();
+    return (owner, start_at, unlock_at, now() >= unlock_at, left > 0 ? left : 0);
+}

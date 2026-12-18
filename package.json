@@ -1,0 +1,22 @@
+{
+  "name": "zestcoin-token",
+  "private": true,
+  "description": "ZestCoin ($ZESTC) testnet rehearsal tool using the official TON Jetton 2.0 contracts",
+  "scripts": {
+    "test": "node test-emulator.js && node test-airdrop.js && node test-prover.js && node test-founder-lock.js",
+    "test:scale": "node --max-old-space-size=3000 test-airdrop-scale.js",
+    "compile:airdrop": "node compile-airdrop.js"
+  },
+  "dependencies": {
+    "@ton/core": "0.61.0",
+    "@ton/crypto": "3.3.0",
+    "@ton/ton": "15.2.1",
+    "axios": "^1.22.0"
+  },
+  "devDependencies": {
+    "@ton-community/func-js": "^0.11.0",
+    "@ton/sandbox": "0.36.0",
+    "@ton/test-utils": "^0.11.0",
+    "expect": "^29.7.0"
+  }
+}

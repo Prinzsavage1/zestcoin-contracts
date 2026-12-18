@@ -1,0 +1,53 @@
+#include "imports/stdlib.fc";
+#include "constants.fc";
+
+(slice, int) begin_parse_exotic(cell c) asm "XCTOS";
+() set_claimed() impure asm "<b 1 1 u, b> PUSHREF c4 POP";
+
+() recv_internal() impure {
+    ;; ignore internal messages
+}
+
+;; ZestCoin fix: the helper is keyed by index (not by proof hash) and checks the proof itself before
+;; accept_message(). Invalid proofs are rejected for free and cannot mark the entry as claimed.
+() recv_external(int my_balance, int msg_value, cell in_msg_full, slice in_msg_body) impure {
+    throw_unless(error::not_enough_coins, my_balance >= const::min_balance + const::fee);
+    slice ds = get_data().begin_parse();
+    throw_if(error::already_claimed, ds~load_int(1));
+    slice airdrop = ds~load_msg_addr();
+    int merkle_root = ds~load_uint(256);
+    int index = ds~load_uint(256);
+
+    int query_id = in_msg_body~load_uint(64);
+    cell proof = in_msg_body~load_ref();
+
+    (slice cs, int exotic?) = proof.begin_parse_exotic();
+    throw_unless(error::wrong_proof, exotic?);
+    throw_unless(error::wrong_proof, cs~load_uint(8) == 3);
+    throw_unless(error::wrong_proof, cs~load_uint(256) == merkle_root);
+    cell dict = cs~load_ref();
+    (_, int found?) = dict.udict_get?(256, index);
+    throw_unless(error::wrong_proof, found?);
+
+    accept_message();
+    set_claimed();
+
+    raw_reserve(const::min_balance, 0);
+
+    send_raw_message(begin_cell()
+        .store_uint(0x10, 6)
+        .store_slice(airdrop)
+        .store_coins(0)
+        .store_uint(1, 107)
+        .store_ref(begin_cell()
+            .store_uint(op::process_claim, 32)
+            .store_uint(query_id, 64)
+            .store_ref(proof)
+            .store_uint(index, 256)
+        .end_cell())
+    .end_cell(), 128);
+}
+
+(int) get_claimed() method_id {
+    return get_data().begin_parse().preload_int(1);
+}
